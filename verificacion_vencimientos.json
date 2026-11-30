@@ -1,0 +1,28 @@
+{
+    "ultima":  "2026-11-30T08:00:02",
+    "pc":  "DELLJHA2026",
+    "feriadosAgregados":  [
+
+                          ],
+    "fijosEnFeriado":  [
+
+                       ],
+    "errores":  [
+
+                ],
+    "arba":  {
+                 "url":  "https://web.arba.gov.ar/sites/default/files/2026-11/Calendario2026n_0.pdf",
+                 "sha256":  "DACF65A7006BD38D44A5D20A34467A310FB5D214EF67168EC271D55F987BC5B0",
+                 "verificado":  "2026-11-30T08:00:02",
+                 "pendiente":  false,
+                 "detectado":  "",
+                 "revisado":  "2026-10-26T17:00:00",
+                 "revisadoPor":  "HA"
+             },
+    "ultimoAviso":  "|||https://web.arba.gov.ar/sites/default/files/2026-11/Calendario2026n_0.pdf",
+    "feriadosPendientes":  [
+
+                           ],
+    "avisoEnviado":  false,
+    "ok":  true
+}

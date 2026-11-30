@@ -1,0 +1,239 @@
+﻿/**
+ * Calendario de Vencimientos – ENVÍO EN LA NUBE (Google Apps Script)
+ * Corre en los servidores de Google con la cuenta que envía los correos: no hace falta ninguna PC encendida.
+ *
+ *  - Todos los días (8 a 9 h): control de feriados y del calendario de ARBA, búsqueda de rebotes y, del 1 al 7
+ *    de cada mes, envío del calendario del mes a los clientes tildados (solo lo pendiente: clientes no enviados y
+ *    direcciones agregadas después).
+ *  - Cada 5 minutos: procesa los pedidos que dejan las PC del equipo en la carpeta "solicitudes"
+ *    (completar pendientes, reenviar a todos, correo de prueba, buscar rebotes, verificar).
+ *
+ * Los correos los arma la aplicación (mismo contenido que se ve en la pestaña Envío): cada vez que alguien guarda
+ * cambios, la aplicación deja "bandeja_envio.json" en la carpeta compartida, y los pedidos llevan su propio contenido.
+ * Todo queda registrado en envios_log.csv (el informe de la pestaña Envío).
+ *
+ * INSTALACIÓN: ver "ENVIO EN LA NUBE - INSTRUCCIONES.txt" en la carpeta. Después de pegar este código, ejecutar
+ * una vez la función "instalar".
+ */
+const CARPETA_NOMBRE = 'CALENDARIO DE VENCIMIENTOS';
+const CARPETA_ID = '1rmF2eH_OjxoDWQheksvywrPWlllaPG-L';   // opcional: ID de la carpeta (lo que sigue a /folders/ en el vínculo de Drive)
+
+/* ------------------------------------------------------------------ instalación */
+function instalar() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('tareaDiaria').timeBased().everyDays(1).atHour(8).create();
+  ScriptApp.newTrigger('procesarSolicitudes').timeBased().everyMinutes(5).create();
+  const f = carpeta_();
+  guardarEstado_(f, { instalado: ahora_() });
+  Logger.log('Instalado. Carpeta: ' + f.getName() + ' · cuenta: ' + cuenta_());
+}
+function desinstalar() { ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t)); }
+
+/* ------------------------------------------------------------------ tareas programadas */
+function tareaDiaria() {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return;
+  try {
+    const f = carpeta_(), hoy = new Date(), mes = mesDe_(hoy);
+    let verif = null; try { verif = verificar_(f); } catch (e) { Logger.log('verificación: ' + e); }
+    try { buscarRebotes_(f, mes); } catch (e) { Logger.log('rebotes: ' + e); }
+    let txt = '';
+    if (hoy.getDate() <= 7) {
+      const b = leerJson_(f, 'bandeja_envio.json');
+      if (verif && verif.arba && verif.arba.pendiente && hoy.getDate() < 7)
+        registrar_(f, mes, [['-', '-', 'POSTERGADO', 'ARBA publico un calendario modificado: revise las fechas y marque "Ya revise el calendario de ARBA" en la pestana Envio']]);
+      else if (verif && verif.feriadosAgregados.length && hoy.getDate() < 7)
+        registrar_(f, mes, [['-', '-', 'POSTERGADO', 'Se agregaron feriados nuevos: abra la aplicacion con la carpeta vinculada para actualizar los calendarios antes del envio']]);
+      else if (!b || !b.meses || !b.meses[mes])
+        registrar_(f, mes, [['-', '-', 'ERROR', 'No hay calendarios generados para ' + mes + ': abra la aplicacion con la carpeta compartida vinculada']]);
+      else txt = enviarLista_(f, mes, b.meses[mes].filter(e => e.envio), 'pendientes', b);
+    }
+    guardarEstado_(f, { diaria: ahora_(), diariaResultado: txt || 'sin envíos' });
+  } finally { lock.releaseLock(); }
+}
+
+function procesarSolicitudes() {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(30000)) return;
+  try {
+    const f = carpeta_();
+    guardarEstado_(f, { solicitudes: ahora_() });
+    const it = f.getFoldersByName('solicitudes'); if (!it.hasNext()) return;
+    const sd = it.next(); const hd = subcarpeta_(sd, 'hechas');
+    const arch = []; const fi = sd.getFiles(); while (fi.hasNext()) { const a = fi.next(); if (/\.json$/.test(a.getName())) arch.push(a); }
+    arch.sort((a, b) => a.getName() < b.getName() ? -1 : 1);
+    for (const a of arch) {
+      let q; try { q = JSON.parse(a.getBlob().getDataAsString('UTF-8').replace(/^﻿/, '')); } catch (e) { continue; }
+      const res = { id: q.id, tipo: q.tipo, mes: q.mes, modo: q.modo, cliente: q.cliente, por: q.por, pedido: q.en, procesado: ahora_(), pc: 'Google (nube)' };
+      try {
+        if (q.tipo === 'enviar' && /^\d{4}-\d{2}$/.test(q.mes) && /^(todos|pendientes)$/.test(q.modo) && Array.isArray(q.envios))
+          res.resultado = enviarLista_(f, q.mes, q.envios, q.modo, q);
+        else if (q.tipo === 'prueba' && q.correo) res.resultado = enviarPrueba_(f, q);
+        else if (q.tipo === 'rebotes' && /^\d{4}-\d{2}$/.test(q.mes)) res.resultado = 'Rebotes nuevos registrados: ' + buscarRebotes_(f, q.mes);
+        else if (q.tipo === 'verificar') { const v = verificar_(f); res.resultado = textoVerif_(v); }
+        else throw new Error('Pedido no reconocido');
+        res.estado = 'hecha';
+      } catch (e) { res.estado = 'error'; res.resultado = String(e && e.message || e); }
+      escribir_(hd, a.getName(), JSON.stringify(res, null, 2));
+      a.setTrashed(true);
+    }
+    const viejos = []; const hi = hd.getFiles(); while (hi.hasNext()) viejos.push(hi.next());
+    viejos.sort((x, y) => x.getName() < y.getName() ? 1 : -1).slice(30).forEach(x => x.setTrashed(true));
+  } finally { lock.releaseLock(); }
+}
+
+/* ------------------------------------------------------------------ envío */
+// lista: [{cliente, para:[...], asunto, cantidad, html}] · modo: 'todos' | 'pendientes'
+function enviarLista_(f, mes, lista, modo, meta) {
+  const log = leerLog_(f), env = {};
+  log.filter(x => x.mes === mes && x.estado === 'OK').forEach(x => { (env[x.cliente] = env[x.cliente] || {}); x.para.split(',').forEach(d => { d = d.trim().toLowerCase(); if (d) env[x.cliente][d] = true; }); });
+  const filas = [], c = { OK: 0, ERROR: 0, OMITIDO: 0, COMPLETO: 0 };
+  for (const e of lista) {
+    let para = (e.para || []).filter(Boolean);
+    if (!para.length) { filas.push([e.cliente, '-', 'OMITIDO', 'sin correo valido']); c.OMITIDO++; continue; }
+    if (!Number(e.cantidad)) { filas.push([e.cliente, para.join(','), 'OMITIDO', 'sin vencimientos en el mes']); c.OMITIDO++; continue; }
+    if (modo !== 'todos' && env[e.cliente]) { para = para.filter(d => !env[e.cliente][d.toLowerCase()]); if (!para.length) { c.COMPLETO++; continue; } }
+    try {
+      enviarCorreo_(para, e.asunto, '<!doctype html><html><head><meta charset="utf-8"></head><body>' + e.html + '</body></html>', (meta && meta.nombre) || '');
+      filas.push([e.cliente, para.join(','), 'OK', modo === 'todos' ? 'envio en la nube (todos)' : 'envio en la nube']); c.OK++;
+    } catch (err) { filas.push([e.cliente, para.join(','), 'ERROR', String(err && err.message || err)]); c.ERROR++; }
+  }
+  if (filas.length) registrar_(f, mes, filas);
+  let reb = 0; if (c.OK) { Utilities.sleep(45000); try { reb = buscarRebotes_(f, mes); } catch (e) { } }
+  return 'Envío de ' + mes + ' (' + (modo === 'todos' ? 'todos los clientes' : 'solo pendientes') + ')\nEnviados correctamente: ' + c.OK + '\nCon error: ' + c.ERROR
+    + '\nOmitidos (sin correo o sin vencimientos): ' + c.OMITIDO + (c.COMPLETO ? '\nYa estaban completos: ' + c.COMPLETO : '') + '\nRebotes detectados: ' + reb;
+}
+function enviarPrueba_(f, q) {
+  const yo = cuenta_(), e = q.correo;
+  const aviso = '<p style="font:12px Segoe UI,Arial;color:#8a5a00;background:#fff4d6;border:1px solid #f0d58a;padding:8px 10px;border-radius:6px">CORREO DE PRUEBA - enviado solo a ' + yo
+    + '. En el envio real va a: ' + ((e.para || []).join('; ') || '(el cliente no tiene correos cargados)') + '</p>';
+  enviarCorreo_([yo], '[PRUEBA] ' + e.asunto, '<!doctype html><html><head><meta charset="utf-8"></head><body>' + aviso + e.html + '</body></html>', q.nombre || '');
+  registrar_(f, q.mes, [[e.cliente, yo, 'PRUEBA-ENVIO', 'envio en la nube']]);
+  return 'Correo de prueba enviado a ' + yo + '\nCliente: ' + e.cliente + '\nMes: ' + q.mes + '\nVencimientos incluidos: ' + e.cantidad;
+}
+// Envío por la API de Gmail (servicio avanzado "Gmail"); si no está habilitado, por GmailApp
+function enviarCorreo_(para, asunto, html, nombre) {
+  const b64 = s => Utilities.base64Encode(s, Utilities.Charset.UTF_8);
+  const de = nombre ? '=?UTF-8?B?' + b64(nombre) + '?= <' + cuenta_() + '>' : cuenta_();
+  const mime = ['From: ' + de, 'To: ' + para.join(', '), 'Subject: =?UTF-8?B?' + b64(asunto) + '?=', 'MIME-Version: 1.0',
+    'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64(html)].join('\r\n');
+  if (typeof Gmail !== 'undefined' && Gmail.Users) {
+    Gmail.Users.Messages.send({ raw: Utilities.base64EncodeWebSafe(mime, Utilities.Charset.UTF_8) }, 'me');
+  } else {
+    GmailApp.sendEmail(para.join(','), asunto, 'Ver el calendario en formato HTML.', { htmlBody: html, name: nombre || undefined });
+  }
+}
+
+/* ------------------------------------------------------------------ rebotes */
+function buscarRebotes_(f, mes) {
+  const log = leerLog_(f);
+  // una dirección que rebota se marca (una vez) en cada cliente del mes que la tiene
+  const vistos = {}; log.filter(x => x.estado === 'REBOTE' && x.mes === mes).forEach(x => { vistos[x.cliente + '|' + x.para.toLowerCase()] = true; });
+  const okMes = log.filter(x => x.mes === mes && x.estado === 'OK');
+  const desde = Utilities.formatDate(new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)) - 1, 1), 'GMT-3', 'yyyy/MM/dd');
+  const hilos = GmailApp.search('from:(mailer-daemon OR postmaster) after:' + desde, 0, 100);
+  const filas = [];
+  hilos.forEach(h => h.getMessages().forEach(msg => {
+    const t = msg.getPlainBody() || '';
+    let dirs = []; let m; const r1 = /Final-Recipient:\s*rfc822;\s*<?([^\s>]+@[^\s>]+)/gi; while ((m = r1.exec(t))) dirs.push(m[1].toLowerCase());
+    if (!dirs.length) { const r2 = /(?:wasn't delivered to|no se ha entregado a|no se entreg\S* a)\s+<?([\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+)/gi; while ((m = r2.exec(t))) dirs.push(m[1].toLowerCase()); }
+    const motivo = ((t.match(/Diagnostic-Code:\s*(.+)/i) || [])[1] || (t.match(/(address not found|no se encontr\S* la direcci\S*|mailbox (?:full|unavailable)|user unknown|does not exist)/i) || [''])[0]).replace(/[\r\n;]/g, ' ').trim();
+    [...new Set(dirs)].forEach(d => {
+      d = d.replace(/\.$/, '');
+      okMes.filter(x => x.para.split(',').map(s => s.trim().toLowerCase()).includes(d)).map(x => x.cliente).filter((v, i, a) => a.indexOf(v) === i).forEach(cli => {
+        const k = cli + '|' + d; if (vistos[k]) return; vistos[k] = true;
+        filas.push([cli, d, 'REBOTE', 'id=' + msg.getId() + ' ' + motivo]);
+      });
+    });
+  }));
+  if (filas.length) registrar_(f, mes, filas);
+  return filas.length;
+}
+
+/* ------------------------------------------------------------------ control de vencimientos (feriados y ARBA) */
+function verificar_(f) {
+  const prev = leerJson_(f, 'verificacion_vencimientos.json') || {};
+  const hoy = new Date(), res = { ultima: ahora_(), pc: 'Google (nube)', feriadosAgregados: [], fijosEnFeriado: [], errores: [], arba: prev.arba || null, ultimoAviso: prev.ultimoAviso || '' };
+  // 1) feriados nacionales
+  const datosA = archivo_(f, 'datos_vencimientos.json');
+  const db = JSON.parse(datosA.getBlob().getDataAsString('UTF-8').replace(/^﻿/, ''));
+  const tiene = {}; (db.config.feriados || []).forEach(x => { const m = String(x).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) tiene[('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2) + '/' + m[3]] = true; });
+  const fechasApp = Object.keys(tiene).map(k => new Date(Number(k.slice(6)), Number(k.slice(3, 5)) - 1, Number(k.slice(0, 2))));
+  [hoy.getFullYear(), hoy.getFullYear() + 1].forEach(an => {
+    try {
+      const lista = JSON.parse(UrlFetchApp.fetch('https://api.argentinadatos.com/v1/feriados/' + an, { muteHttpExceptions: true }).getContentText('UTF-8'));
+      lista.forEach(x => {
+        const d = new Date(Number(x.fecha.slice(0, 4)), Number(x.fecha.slice(5, 7)) - 1, Number(x.fecha.slice(8, 10)));
+        const k = x.fecha.slice(8, 10) + '/' + x.fecha.slice(5, 7) + '/' + x.fecha.slice(0, 4);
+        if (x.tipo === 'trasladable' && !/\(\d{1,2}\/\d{1,2}\)/.test(x.nombre) && fechasApp.some(a => Math.abs(a - d) <= 7 * 864e5)) return;
+        if (tiene[k]) return;
+        db.config.feriados.push(k + ' ' + x.nombre + (x.tipo && x.tipo !== 'inamovible' ? ' (' + x.tipo + ')' : '')); tiene[k] = true;
+        res.feriadosAgregados.push({ fecha: x.fecha, nombre: x.nombre, tipo: x.tipo });
+      });
+    } catch (e) { res.errores.push('Feriados ' + an + ' no disponibles: ' + e); }
+  });
+  // los feriados nuevos no se escriben en los datos (evita pisar cambios del equipo): quedan como pendientes y la
+  // aplicación de cada usuario los incorpora al abrirse
+  const pend = {}; (prev.feriadosPendientes || []).forEach(x => { if (x && x.fecha && !fechasApp.some(a => Utilities.formatDate(a, 'GMT-3', 'yyyy-MM-dd') === x.fecha)) pend[x.fecha] = x; });
+  res.feriadosAgregados.forEach(x => pend[x.fecha] = x);
+  res.feriadosPendientes = Object.keys(pend).map(k => pend[k]);
+  // 2) calendario de ARBA
+  try {
+    const h = UrlFetchApp.fetch('https://web.arba.gov.ar/', { muteHttpExceptions: true }).getContentText();
+    const m = h.match(/href="([^"]*[Cc]alendario\d{4}[^"]*\.pdf)"/); if (!m) throw new Error('no se encontro el enlace al calendario');
+    const url = /^https?:/.test(m[1]) ? m[1] : 'https://web.arba.gov.ar' + m[1];
+    const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) { res.arbaNoDisponible = url; throw new Error('el calendario publicado no se puede descargar (' + url + ')'); }
+    const hash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, r.getContent()).map(b => ('0' + ((b + 256) % 256).toString(16)).slice(-2)).join('').toUpperCase();
+    const a = { url, sha256: hash, verificado: res.ultima, pendiente: false, detectado: '', revisado: prev.arba ? prev.arba.revisado || '' : '', revisadoPor: prev.arba ? prev.arba.revisadoPor || '' : '' };
+    if (prev.arba && prev.arba.sha256 && prev.arba.sha256 !== hash) {
+      a.pendiente = true; a.detectado = res.ultima; a.copia = 'ARBA - Calendario de vencimientos (version ' + Utilities.formatDate(hoy, 'GMT-3', 'dd-MM-yyyy') + ').pdf';
+      f.createFile(r.getBlob().setName(a.copia));
+    } else if (prev.arba && prev.arba.pendiente) { a.pendiente = true; a.detectado = prev.arba.detectado; a.copia = prev.arba.copia; }
+    res.arba = a;
+  } catch (e) { res.errores.push('Calendario ARBA no disponible: ' + e.message); }
+  // 3) aviso al estudio (una vez por novedad)
+  const nov = [];
+  if (res.feriadosAgregados.length) nov.push('Se agregaron feriados nuevos (las fechas se corren solas; abra la aplicación para actualizar los calendarios a enviar):<ul>' + res.feriadosAgregados.map(x => '<li>' + x.fecha.split('-').reverse().join('/') + ' - ' + x.nombre + '</li>').join('') + '</ul>');
+  if (res.arba && res.arba.pendiente) nov.push('<b>ARBA publicó un calendario de vencimientos modificado.</b> Revíselo (<a href="' + res.arba.url + '">' + res.arba.url + '</a>; copia en la carpeta compartida), actualice las fechas y marque "Ya revisé el calendario de ARBA" en la pestaña Envío. <b>Mientras tanto, el envío automático queda en espera</b> (como máximo hasta el día 7).');
+  if (res.arbaNoDisponible) nov.push('No se pudo descargar el calendario de ARBA (' + res.arbaNoDisponible + '): puede estar actualizándose.');
+  const firma = res.feriadosAgregados.map(x => x.fecha).join(',') + '|' + (res.arba && res.arba.pendiente ? res.arba.sha256 : '') + '|' + (res.arbaNoDisponible || '');
+  res.avisoEnviado = false;
+  if (nov.length && firma !== res.ultimoAviso) {
+    try { enviarCorreo_([cuenta_()], 'Control de vencimientos: hay novedades para revisar', '<div style="font-family:Segoe UI,Arial;font-size:14px"><h3>Control de vencimientos - novedades</h3>' + nov.map(x => '<p>' + x + '</p>').join('') + '<p style="color:#666;font-size:12px">Aviso automático del envío en la nube.</p></div>', ''); res.ultimoAviso = firma; res.avisoEnviado = true; }
+    catch (e) { res.errores.push('No se pudo enviar el aviso: ' + e); }
+  }
+  res.ok = !res.errores.length;
+  escribir_(f, 'verificacion_vencimientos.json', JSON.stringify(res, null, 2));
+  return res;
+}
+function textoVerif_(v) {
+  return 'Verificación de vencimientos ' + (v.ok ? 'completa.' : 'con advertencias.') + '\nFeriados nuevos agregados: ' + (v.feriadosAgregados.length ? v.feriadosAgregados.map(x => x.fecha + ' ' + x.nombre).join('; ') : 'ninguno')
+    + '\nCalendario de ARBA: ' + (v.arbaNoDisponible ? 'no se pudo descargar' : !v.arba ? 'no verificado' : v.arba.pendiente ? 'MODIFICADO - pendiente de revisión' : 'sin cambios') + (v.errores.length ? '\nAdvertencias: ' + v.errores.join('; ') : '');
+}
+
+/* ------------------------------------------------------------------ utilidades de Drive y registro */
+function carpeta_() {
+  if (CARPETA_ID) return DriveApp.getFolderById(CARPETA_ID);
+  const it = DriveApp.getFoldersByName(CARPETA_NOMBRE);
+  if (!it.hasNext()) throw new Error('No se encuentra la carpeta "' + CARPETA_NOMBRE + '" en el Drive de ' + cuenta_() + ' (¿está compartida con esta cuenta?)');
+  return it.next();
+}
+function subcarpeta_(f, n) { const it = f.getFoldersByName(n); return it.hasNext() ? it.next() : f.createFolder(n); }
+function archivo_(f, n) { const it = f.getFilesByName(n); return it.hasNext() ? it.next() : null; }
+function leerJson_(f, n) { const a = archivo_(f, n); try { return a ? JSON.parse(a.getBlob().getDataAsString('UTF-8').replace(/^﻿/, '')) : null; } catch (e) { return null; } }
+function escribir_(f, n, txt) { const a = archivo_(f, n); if (a) a.setContent(txt); else f.createFile(n, txt, MimeType.PLAIN_TEXT); }
+function leerLog_(f) {
+  const a = archivo_(f, 'envios_log.csv'); if (!a) return [];
+  return a.getBlob().getDataAsString('UTF-8').replace(/^﻿/, '').split(/\r?\n/).slice(1).filter(Boolean).map(l => { const p = l.split(';'); return { mes: p[0], cliente: p[1], para: p[2] || '', estado: p[3], fecha: p[4] || '', detalle: p.slice(5).join(';') }; });
+}
+function registrar_(f, mes, filas) {
+  const a = archivo_(f, 'envios_log.csv');
+  let t = a ? a.getBlob().getDataAsString('UTF-8') : '﻿Mes;Cliente;Para;Estado;Fecha;Detalle\r\n';
+  if (t && !/\n$/.test(t)) t += '\r\n';
+  const fecha = Utilities.formatDate(new Date(), 'GMT-3', 'yyyy-MM-dd HH:mm');
+  t += filas.map(r => [mes, r[0], r[1], r[2], fecha, String(r[3] || '').replace(/[\r\n;]/g, ' ')].join(';')).join('\r\n') + '\r\n';
+  if (a) a.setContent(t); else f.createFile('envios_log.csv', t, MimeType.CSV);
+}
+function guardarEstado_(f, x) { const e = leerJson_(f, 'estado_nube.json') || {}; Object.assign(e, x, { cuenta: cuenta_() }); escribir_(f, 'estado_nube.json', JSON.stringify(e, null, 2)); }
+function cuenta_() { return Session.getEffectiveUser().getEmail(); }
+function ahora_() { return Utilities.formatDate(new Date(), 'GMT-3', "yyyy-MM-dd'T'HH:mm:ss"); }
+function mesDe_(d) { return Utilities.formatDate(d, 'GMT-3', 'yyyy-MM'); }

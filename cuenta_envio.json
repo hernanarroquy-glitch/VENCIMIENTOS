@@ -1,0 +1,10 @@
+{
+    "remitente":  "estudioferrari2@gmail.com",
+    "nombre":  "ESTUDIO FERRARI - CALEND. DE VTOS.",
+    "servidor":  "smtp.gmail.com",
+    "puerto":  465,
+    "configurada":  "2026-10-19T11:21:38",
+    "pc":  "DELLJHA2026",
+    "usuario":  "jharr",
+    "prueba":  true
+}

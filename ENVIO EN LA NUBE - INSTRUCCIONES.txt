@@ -1,0 +1,48 @@
+﻿ENVÍO EN LA NUBE (Google) – sin ninguna PC encendida
+=====================================================
+
+Qué hace: con la cuenta del estudio (estudioferrari2@gmail.com), Google envía los calendarios el día 1 de cada
+mes (entre las 8 y las 9), procesa cada 5 minutos los pedidos del equipo (Completar pendientes, Reenviar a todos,
+Prueba, Buscar rebotes, Verificar), revisa feriados y el calendario de ARBA y anota todo en el informe de la
+pestaña Envío. Es gratis.
+
+Se instala UNA sola vez (unos 5 minutos):
+
+1) COMPARTIR LA CARPETA CON LA CUENTA QUE ENVÍA
+   - En drive.google.com, con la cuenta hernanarroquy@gmail.com: clic derecho sobre la carpeta
+     "CALENDARIO DE VENCIMIENTOS" > Compartir > agregar  estudioferrari2@gmail.com  como EDITOR > Enviar.
+   - En esa misma ventana, "Copiar vínculo". El vínculo termina así:  .../folders/XXXXXXXXXXXX
+     Guarde ese código XXXXXXXXXXXX (es el ID de la carpeta).
+
+2) CREAR EL PROYECTO EN GOOGLE (con la cuenta estudioferrari2@gmail.com)
+   - Entre a  https://script.google.com  (verifique arriba a la derecha que sea estudioferrari2@gmail.com).
+   - "Nuevo proyecto". Arriba, cambie el nombre a:  Calendario de vencimientos - envio
+   - Borre todo lo que aparece en el editor y pegue el contenido completo del archivo
+     "ENVIO EN LA NUBE - CODIGO (copiar y pegar).txt" (está en esta misma carpeta).
+   - En la línea  const CARPETA_ID = '';  pegue el ID entre las comillas, por ejemplo:
+         const CARPETA_ID = 'XXXXXXXXXXXX';
+
+3) HABILITAR GMAIL
+   - A la izquierda, en "Servicios", pulse "+" > elija "Gmail API" > "Agregar".
+
+4) ACTIVAR
+   - Guarde (ícono de disquete). Arriba, en la lista de funciones, elija  instalar  y pulse "Ejecutar".
+   - Google pide permisos: "Revisar permisos" > elija estudioferrari2@gmail.com > "Configuración avanzada"
+     > "Ir a Calendario de vencimientos - envio (no seguro)" > "Permitir".
+     (El aviso aparece porque el programa es propio del estudio y no está publicado; es normal.)
+   - En el registro de abajo tiene que decir: "Instalado. Carpeta: CALENDARIO DE VENCIMIENTOS ..."
+
+5) ELEGIR EL MODO EN LA APLICACIÓN
+   - Abra la aplicación (Ctrl+F5) > pestaña Envío > "Cuenta para el envío de correos" > Modo de envío:
+     "En la nube con Google". A los pocos minutos, debajo debe decir "● Envío en la nube instalado".
+   - Desde ese momento la PC de envíos deja de enviar sola (no hace falta desinstalar nada) y los botones
+     de envío funcionan desde cualquier PC, aunque la PC de envíos esté apagada.
+
+Para volver al envío desde la PC: elija "Desde la PC de envíos" en la aplicación.
+Para detener el envío en la nube: en script.google.com abra el proyecto, elija la función "desinstalar" y Ejecutar.
+
+Notas
+- Los correos los arma la aplicación cada vez que alguien guarda cambios (archivo bandeja_envio.json). Si se
+  agregan feriados nuevos el día 1, el envío automático espera a que alguien abra la aplicación (como máximo
+  hasta el día 7) para que los calendarios salgan con las fechas corridas.
+- Límite de Gmail: unas 500 direcciones por día. Con los clientes actuales (unas 150 direcciones) alcanza.
